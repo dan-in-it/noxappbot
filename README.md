@@ -64,6 +64,7 @@ INTERVIEW_CATEGORY_ID="your_category_id_here"
 # Optional Role Configuration
 OFFICER_ROLE_ID="123456789012345678"
 ADMIN_ROLE_ID="987654321098765432"
+FOREVER_OFFICER_ROLE_ID="1548775264929058946"
 
 # Optional Bot Configuration
 APPLICATION_CHANNEL_PREFIX="application"
@@ -82,6 +83,7 @@ LOG_LEVEL="INFO"
 1. **Officer Role ID:** Right-click your officer role → **"Copy Role ID"**
 2. **Admin Role ID:** Right-click your admin role → **"Copy Role ID"**
 3. Leave empty (`""`) if you don't want automatic role access
+4. **Forever Officer Role ID (`FOREVER_OFFICER_ROLE_ID`):** Defaults to `1548775264929058946`. This role is pinged on each new application, gets access to application channels, and can use `/noxapprove` and `/noxreject`. It must be a numeric role ID; the bot refuses to start otherwise. See [Adding Officer/Admin Role Access](#adding-officeradmin-role-access).
 
 **Bot Settings:**
 - **APPLICATION_CHANNEL_PREFIX:** Channel name prefix (default: `application`)
@@ -229,6 +231,19 @@ ADMIN_ROLE_ID="987654321098765432"    # Replace with your admin role ID
 - **Application Channel Access:** Automatic read/write access to all application channels
 - **Command Usage:** Permission to use `/noxapprove` and `/noxreject` commands
 - **Administrator Override:** Users with Administrator permission can always use commands regardless of role configuration
+
+**Forever Officer Role:**
+
+`FOREVER_OFFICER_ROLE_ID` (default `1548775264929058946`) is a separate setting that works alongside the officer and admin roles. It applies even if you never set it in `.env`. The role:
+- Gets the same access to new application channels as the officer and admin roles
+- Is pinged in the first message of every new application
+- Can use `/noxapprove` and `/noxreject`
+
+```env
+FOREVER_OFFICER_ROLE_ID="1548775264929058946"
+```
+
+The value must be a numeric role ID; the bot refuses to start otherwise. If the role is not found in the server when a channel is created, the bot logs a warning and creates the channel without that role's access. The ping still uses the configured ID, but it only notifies members who can view the channel. For the ping to notify anyone, either make the role mentionable (**Server Settings → Roles → Allow anyone to @mention this role**) or give the bot the **Mention @everyone, @here, and All Roles** permission. Channels created before this setting was added do not get the role's access automatically; add it by hand if needed.
 
 ### Approval Roles and Welcome Links
 

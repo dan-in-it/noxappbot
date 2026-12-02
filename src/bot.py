@@ -29,6 +29,19 @@ APPROVAL_ROLE_IDS = tuple(int(value.strip()) for value in os.getenv(
 ).split(",") if value.strip())
 if not APPROVAL_ROLE_IDS:
     raise RuntimeError("APPROVAL_ROLE_IDS must contain at least one role ID")
+
+
+def parse_role_id(setting, value):
+    """Return a Discord role ID, refusing anything that could form a broken mention."""
+    value = value.strip()
+    if not (value.isascii() and value.isdigit() and len(value) <= 20 and 0 < int(value) < 2 ** 64):
+        raise RuntimeError(f"{setting} must be a numeric Discord role ID, got {value!r}")
+    return int(value)
+
+
+# Pinged on new applications, given channel access and treated as staff for approve/reject.
+FOREVER_OFFICER_ROLE_ID = parse_role_id(
+    "FOREVER_OFFICER_ROLE_ID", os.getenv("FOREVER_OFFICER_ROLE_ID", "1548775264929058946"))
 ONBOARDING_LINKS = {
     "Guild rules": os.getenv("WELCOME_RULES_URL", ""),
     "Raid schedule": os.getenv("WELCOME_SCHEDULE_URL", ""),
@@ -221,7 +234,7 @@ async def publish_application(channel, record, applicant):
     # A crash between a send and its commit can repeat that one part, but never skips one.
     for index in range(len(published), len(embeds)):
         if index == 0:
-            message = await channel.send(content=f"{applicant.mention} <@&616354080704430130>", embed=embeds[0])
+            message = await channel.send(content=f"{applicant.mention} <@&{FOREVER_OFFICER_ROLE_ID}>", embed=embeds[0])
         else:
             message = await channel.send(embed=embeds[index])
         store.record_published(record, message.id)
@@ -562,30 +575,22 @@ class ApplicationHandler:
                 self.user: discord.PermissionOverwrite(read_messages=True, send_messages=True, read_message_history=True, create_public_threads=True, add_reactions=True, embed_links=True, attach_files=True, use_external_emojis=True, send_messages_in_threads=True, create_private_threads=True, manage_threads=True),
             }
             
-            # Add officer role access if configured
-            if OFFICER_ROLE_ID:
+            # Add staff role access for each configured role
+            for label, setting, role_id in (("Officer", "OFFICER_ROLE_ID", OFFICER_ROLE_ID),
+                                            ("Admin", "ADMIN_ROLE_ID", ADMIN_ROLE_ID),
+                                            ("Forever Officer", "FOREVER_OFFICER_ROLE_ID", FOREVER_OFFICER_ROLE_ID)):
+                if not role_id:
+                    continue
                 try:
-                    officer_role = self.guild.get_role(int(OFFICER_ROLE_ID))
-                    if officer_role:
-                        overwrites[officer_role] = discord.PermissionOverwrite(read_messages=True, send_messages=True, read_message_history=True, create_public_threads=True, add_reactions=True, embed_links=True, attach_files=True, use_external_emojis=True, send_messages_in_threads=True, create_private_threads=True, manage_threads=True)
-                        logger.info(f"Added officer role {officer_role.name} to application channel permissions")
+                    staff_role = self.guild.get_role(int(role_id))
+                    if staff_role:
+                        overwrites[staff_role] = discord.PermissionOverwrite(read_messages=True, send_messages=True, read_message_history=True, create_public_threads=True, add_reactions=True, embed_links=True, attach_files=True, use_external_emojis=True, send_messages_in_threads=True, create_private_threads=True, manage_threads=True)
+                        logger.info(f"Added {label.lower()} role {staff_role.name} to application channel permissions")
                     else:
-                        logger.warning(f"Officer role with ID {OFFICER_ROLE_ID} not found in guild")
+                        logger.warning(f"{label} role with ID {role_id} not found in guild")
                 except ValueError:
-                    logger.error(f"Invalid OFFICER_ROLE_ID: {OFFICER_ROLE_ID} (must be numeric)")
-            
-            # Add admin role access if configured
-            if ADMIN_ROLE_ID:
-                try:
-                    admin_role = self.guild.get_role(int(ADMIN_ROLE_ID))
-                    if admin_role:
-                        overwrites[admin_role] = discord.PermissionOverwrite(read_messages=True, send_messages=True, read_message_history=True, create_public_threads=True, add_reactions=True, embed_links=True, attach_files=True, use_external_emojis=True, send_messages_in_threads=True, create_private_threads=True, manage_threads=True)
-                        logger.info(f"Added admin role {admin_role.name} to application channel permissions")
-                    else:
-                        logger.warning(f"Admin role with ID {ADMIN_ROLE_ID} not found in guild")
-                except ValueError:
-                    logger.error(f"Invalid ADMIN_ROLE_ID: {ADMIN_ROLE_ID} (must be numeric)")
-            
+                    logger.error(f"Invalid {setting}: {role_id} (must be numeric)")
+
             # Create the channel
             if not self.is_current() or self.state != "finalizing":
                 return
@@ -864,6 +869,7 @@ async def decide_application(interaction, approved, note, delete_time):
         return
     user_roles = {role.id for role in interaction.user.roles}
     staff_roles = {int(role_id) for role_id in (OFFICER_ROLE_ID, ADMIN_ROLE_ID) if role_id}
+    staff_roles.add(FOREVER_OFFICER_ROLE_ID)
     if not interaction.user.guild_permissions.administrator and not user_roles.intersection(staff_roles):
         await interaction.response.send_message(
             "❌ Only officers and administrators can process applications.", ephemeral=True)

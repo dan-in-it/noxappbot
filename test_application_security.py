@@ -21,7 +21,10 @@ with patch.dict(os.environ, {
     "OFFICER_ROLE_ID": "44",
     "ADMIN_ROLE_ID": "",
 }), patch.object(commands.Bot, "run"):
+    os.environ.pop("FOREVER_OFFICER_ROLE_ID", None)  # exercise the built-in default
     subject = importlib.import_module("bot")
+
+FOREVER_OFFICER_ROLE_ID = 1548775264929058946
 
 from application_store import ApplicationRecord, ApplicationStore
 
@@ -256,6 +259,79 @@ class ApplicationSecurityTests(ApplicationTestCase):
                 await command.callback(self.interaction(user, channel), delete_time=delay)
         channel.send.assert_not_awaited()
         self.guild.fetch_channel.assert_not_awaited()
+
+    def staff_roles_in_guild(self, forever_present=True):
+        roles = {}
+        for role_id in (44, FOREVER_OFFICER_ROLE_ID):
+            role = MagicMock(spec=discord.Role)
+            role.id, role.name = role_id, f"role-{role_id}"
+            roles[role_id] = role
+        if not forever_present:
+            roles[FOREVER_OFFICER_ROLE_ID] = None
+        lookup = self.guild.get_role.side_effect
+        self.guild.get_role.side_effect = lambda role_id: roles[role_id] if role_id in roles else lookup(role_id)
+        return roles
+
+    def test_forever_officer_role_defaults_and_rejects_invalid_ids(self):
+        self.assertEqual(subject.FOREVER_OFFICER_ROLE_ID, FOREVER_OFFICER_ROLE_ID)
+        self.assertEqual(subject.parse_role_id("X", " 1548775264929058946 "), FOREVER_OFFICER_ROLE_ID)
+        for value in ("", " ", "abc", "12a", "-5", "+5", "0", "1.5", "<@&1>", "١٢", "²",
+                      "9" * 21, str(2 ** 64)):
+            with self.subTest(value=value), self.assertRaises(RuntimeError):
+                subject.parse_role_id("FOREVER_OFFICER_ROLE_ID", value)
+
+    async def test_new_application_pings_forever_officer_who_can_view_channel(self):
+        roles = self.staff_roles_in_guild()
+        await self.submit()
+        channel = self.created[0]
+        content = channel.send.call_args_list[0].kwargs["content"]
+        self.assertEqual(content, f"{self.applicant.mention} <@&{FOREVER_OFFICER_ROLE_ID}>")
+        self.assertNotIn("616354080704430130", content)
+        self.assertTrue(all("content" not in call.kwargs for call in channel.send.call_args_list[1:]))
+        overwrites = self.guild.create_text_channel.call_args.kwargs["overwrites"]
+        forever_access = overwrites[roles[FOREVER_OFFICER_ROLE_ID]]
+        self.assertEqual(forever_access, overwrites[roles[44]])
+        self.assertTrue(forever_access.read_messages and forever_access.send_messages
+                        and forever_access.read_message_history)
+        self.assertFalse(overwrites[self.guild.default_role].read_messages)
+
+    async def test_missing_forever_officer_role_warns_and_still_pings(self):
+        roles = self.staff_roles_in_guild(forever_present=False)
+        with patch.object(subject.logger, "warning") as warning:
+            await self.submit()
+        self.assertTrue(any(str(FOREVER_OFFICER_ROLE_ID) in call.args[0] for call in warning.call_args_list))
+        overwrites = self.guild.create_text_channel.call_args.kwargs["overwrites"]
+        self.assertIn(roles[44], overwrites)
+        self.assertNotIn(None, overwrites)
+        content = self.created[0].send.call_args_list[0].kwargs["content"]
+        self.assertIn(f"<@&{FOREVER_OFFICER_ROLE_ID}>", content)
+
+    async def test_forever_officer_role_alone_can_approve_and_reject(self):
+        forever_officer = member(2002, "forever-officer")
+        forever_officer.roles = [SimpleNamespace(id=FOREVER_OFFICER_ROLE_ID)]
+        for command, title in ((subject.approve_application, "✅ Application Approved"),
+                               (subject.reject_application, "❌ Application Rejected")):
+            with self.subTest(command=command.name):
+                channel = self.channel(2000 + len(self.channels))
+                self.register(channel)
+                interaction = self.interaction(forever_officer, channel)
+                with patch.object(subject, "schedule_channel_deletion", AsyncMock()):
+                    await command.callback(interaction)
+                self.assertEqual(channel.send.call_args.kwargs["embed"].title, title)
+
+    async def test_user_without_staff_role_or_administrator_is_refused(self):
+        outsider = member(2003, "outsider")
+        outsider.roles = [SimpleNamespace(id=12345)]
+        channel = self.channel()
+        self.register(channel)
+        for command in (subject.approve_application, subject.reject_application):
+            with self.subTest(command=command.name):
+                interaction = self.interaction(outsider, channel)
+                await command.callback(interaction)
+                self.assertIn("Only officers and administrators",
+                              interaction.response.send_message.call_args.args[0])
+        channel.send.assert_not_awaited()
+        self.assertEqual(self.store.workflow(self.store.get(self.guild.id, channel.id))["status"], "pending")
 
     async def test_staff_dm_fallback_uses_registered_id(self):
         channel = self.channel()
